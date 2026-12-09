@@ -707,9 +707,13 @@
     gap: 0.35rem;
 }
 
-.money-show__save:disabled {
-    opacity: 0.45;
-    cursor: default;
+.money-show__save.is-saving {
+    opacity: 0.75;
+}
+
+.money-show--saving .money-grid-wrap {
+    opacity: 0.92;
+    transition: opacity 0.15s;
 }
 
 .money-more {

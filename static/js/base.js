@@ -11,33 +11,35 @@
   function placeMenuToggle() {
     if (!menuToggle) return;
 
-    if (isMobile()) {
-      if (menuToggle.parentNode !== document.body) {
-        document.body.appendChild(menuToggle);
+    try {
+      if (isMobile()) {
+        if (menuToggle.parentNode !== document.body && !document.body.contains(menuToggle)) {
+          document.body.appendChild(menuToggle);
+        }
+
+        menuToggle.classList.add('mob-menu-btn');
+
+        if (mainMenu && mainMenu.parentNode !== document.body && !document.body.contains(mainMenu)) {
+          document.body.appendChild(mainMenu);
+        }
+
+        return;
       }
 
-      menuToggle.classList.add('mob-menu-btn');
+      menuToggle.classList.remove('mob-menu-btn');
 
-      if (mainMenu && mainMenu.parentNode !== document.body) {
-        document.body.appendChild(mainMenu);
+      const actions = document.querySelector('.navbar__actions');
+
+      if (actions && menuToggle.parentNode !== actions) {
+        actions.appendChild(menuToggle);
       }
 
-      return;
-    }
+      const slot = document.querySelector('.navbar__menu-slot');
 
-    menuToggle.classList.remove('mob-menu-btn');
-
-    const actions = document.querySelector('.navbar__actions');
-
-    if (actions && menuToggle.parentNode !== actions) {
-      actions.appendChild(menuToggle);
-    }
-
-    const slot = document.querySelector('.navbar__menu-slot');
-
-    if (mainMenu && slot && mainMenu.parentNode !== slot) {
-      slot.appendChild(mainMenu);
-    }
+      if (mainMenu && slot && mainMenu.parentNode !== slot) {
+        slot.appendChild(mainMenu);
+      }
+    } catch (error) {}
   }
 
   function isMobile() {

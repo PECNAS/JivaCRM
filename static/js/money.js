@@ -20,7 +20,8 @@
         page: 1,
         hasMore: false,
         loading: false,
-        focusOrder: null
+        focusOrder: null,
+        saving: {}
     };
 
     const PAGE_SIZE = 50;
@@ -261,7 +262,7 @@
 
     function cellValue(draft, showId, employeeId) {
         const cell = draft.cells.find(function (item) {
-            return item.show_id === showId && item.employee_id === employeeId;
+            return Number(item.show_id) === Number(showId) && Number(item.employee_id) === Number(employeeId);
         });
 
         return cell ? Number(cell.value) || 0 : 0;
@@ -269,7 +270,7 @@
 
     function setCellValue(draft, showId, employeeId, value) {
         const cell = draft.cells.find(function (item) {
-            return item.show_id === showId && item.employee_id === employeeId;
+            return Number(item.show_id) === Number(showId) && Number(item.employee_id) === Number(employeeId);
         });
 
         if (cell) cell.value = value;
@@ -315,11 +316,11 @@
         let total = 0;
 
         draft.cells.forEach(function (cell) {
-            if (employeeId !== undefined && cell.employee_id !== employeeId) return;
+            if (employeeId !== undefined && Number(cell.employee_id) !== Number(employeeId)) return;
 
             if (row === 'service') {
                 total += cellAmount(draft, cell);
-            } else if (row.kind === 'service' && cell.show_id === row.show_id) {
+            } else if (row.kind === 'service' && Number(cell.show_id) === Number(row.show_id)) {
                 total += cellAmount(draft, cell);
             }
         });
@@ -361,8 +362,14 @@
         return (Number(draft.project[String(employeeId)]) || 0) > 0;
     }
 
-    function isDirty(draft) {
-        return draft.dirty;
+    function grandGrandTotal(draft, order) {
+        let total = 0;
+
+        order.columns.forEach(function (column) {
+            total += columnTotalByCells(draft, order, column.employee_id);
+        });
+
+        return Math.round(total * 100) / 100;
     }
 
     function statusColors(status) {
@@ -462,7 +469,7 @@
             : '—';
 
         return '' +
-            '<article class="money-show' + (open ? ' money-show--open' : '') + (filled ? ' money-show--filled' : '') +
+            '<article class="money-show' + (filled ? ' money-show--filled' : '') +
                 (order.columns.length ? '' : ' money-show--empty') + '" data-order-id="' + order.id + '">' +
                 '<button class="money-show__head" type="button" data-toggle="' + order.id + '" ' + cardStyle(order.status) + '>' +
                     '<span class="money-show__chevron">' + CHEVRON + '</span>' +
@@ -475,7 +482,7 @@
                         '<span class="money-show__services">' + services + '</span>' +
                     '</span>' +
                     '<span class="money-show__side">' +
-                        '<span class="money-show__cost">' + formatMoney(order.cost) + '</span>' +
+                        '<span class="money-show__cost">' + formatMoney(grandGrandTotal(draft, order)) + '</span>' +
                         '<span class="money-show__staff">' + order.employees_count + ' чел.</span>' +
                     '</span>' +
                 '</button>' +
@@ -609,13 +616,13 @@
                     '<tfoot><tr>' +
                         '<th class="money-grid__label" scope="row">Общая сумма</th>' +
                         totalCells +
-                        '<td class="money-grid__grand">' + formatMoney(grandTotal(draft)) + '</td>' +
+                        '<td class="money-grid__grand">' + formatMoney(grandGrandTotal(draft, order)) + '</td>' +
                     '</tr></tfoot>' +
                 '</table>' +
             '</div>' +
             '<div class="money-show__footer">' +
                 '<span class="money-show__sum">Итого по шоу: <b>' + formatMoney(grandTotal(draft)) + '</b></span>' +
-                '<button class="btn btn-primary btn-sm money-show__save" type="button" data-save="' + order.id + '"' + (isDirty(draft) ? '' : ' disabled') + '>' +
+                '<button class="btn btn-primary btn-sm money-show__save" type="button" data-save="' + order.id + '">' +
                     SAVE_ICON + 'Сохранить' +
                 '</button>' +
             '</div>' +
@@ -654,6 +661,16 @@
         wrapper.innerHTML = renderCard(order);
 
         const fresh = wrapper.firstElementChild;
+
+        const keepOpen = !!state.expanded[String(order.id)];
+
+        if (keepOpen) {
+            fresh.classList.add('money-show--open');
+
+            if (!fresh.querySelector('.money-grid')) {
+                fresh.insertAdjacentHTML('beforeend', renderBody(order, emptyDraft(order)));
+            }
+        }
 
         node.replaceWith(fresh);
 
@@ -763,6 +780,10 @@
 
         if (!order) return;
 
+        const orderKey = String(orderId);
+
+        if (state.saving[orderKey]) return;
+
         const draft = ensureDraft(order);
 
         const body = new URLSearchParams();
@@ -770,7 +791,9 @@
         body.append('order_id', String(order.id));
         body.append('pays', JSON.stringify(collectPayload(order, draft)));
 
-        if (button) button.disabled = true;
+        state.saving[orderKey] = true;
+
+        setSavingState(orderKey, true);
 
         fetch('/money/shows/pay/', {
             method: 'POST',
@@ -791,6 +814,8 @@
                     throw new Error((result.data && result.data.error) || 'Не удалось сохранить');
                 }
 
+                state.saving[orderKey] = false;
+
                 const index = state.shows.findIndex(function (item) { return item.id === result.data.show.id; });
 
                 if (index !== -1) state.shows[index] = result.data.show;
@@ -799,18 +824,54 @@
 
                 state.draft[String(fresh.id)] = emptyDraft(fresh);
 
+                setSavingState(orderKey, false);
                 rerenderCard(fresh);
 
                 if (window.UI && window.UI.showToast) window.UI.showToast('Сохранено');
             })
             .catch(function (error) {
-                if (window.UI && window.UI.showToast) window.UI.showToast(error.message || 'Ошибка сохранения');
+                state.saving[orderKey] = false;
 
-                if (button) button.disabled = false;
+                setSavingState(orderKey, false);
+
+                if (window.UI && window.UI.showToast) window.UI.showToast(error.message || 'Ошибка сохранения');
             });
     }
 
+    function setSavingState(orderKey, saving) {
+        const card = listNode.querySelector('[data-order-id="' + orderKey + '"]');
+
+        if (!card) return;
+
+        card.classList.toggle('money-show--saving', saving);
+
+        const btn = card.querySelector('[data-save]');
+
+        if (!btn) return;
+
+        btn.classList.toggle('is-saving', saving);
+
+        if (saving) {
+            btn.setAttribute('aria-busy', 'true');
+            return;
+        }
+
+        btn.removeAttribute('aria-busy');
+    }
+
     listNode.addEventListener('click', function (event) {
+        handleListClick(event);
+    });
+
+    document.addEventListener('click', function (event) {
+        if (listNode.contains(event.target)) return;
+
+        handleListClick(event);
+    });
+
+    function handleListClick(event) {
+        if (!event || !event.target || !event.target.closest) return;
+
         if (event.target.closest('[data-more]')) {
             loadMore();
             return;
@@ -835,31 +896,13 @@
         const toggle = event.target.closest('[data-toggle]');
 
         if (toggle) {
+            event.preventDefault();
+            event.stopPropagation();
+
             const orderId = Number(toggle.dataset.toggle);
             const order = findShow(orderId);
 
             if (!order) return;
-
-            if (state.expanded[String(orderId)] && state.draft[String(orderId)] && isDirty(state.draft[String(orderId)])) {
-                const orderIdKey = String(orderId);
-
-                window.UI.confirm({
-                    title: 'Закрыть без сохранения?',
-                    text: 'Изменения в таблице шоу не сохранены.',
-                    okText: 'Закрыть',
-                    cancelText: 'Отмена',
-                    danger: true
-                }).then(function (confirmed) {
-                    if (!confirmed) return;
-
-                    state.draft[orderIdKey] = emptyDraft(order);
-                    state.expanded[orderIdKey] = false;
-
-                    render();
-                });
-
-                return;
-            }
 
             state.expanded[String(orderId)] = !state.expanded[String(orderId)];
 
@@ -874,7 +917,7 @@
         if (saveBtn) {
             saveShow(Number(saveBtn.dataset.save), saveBtn);
         }
-    });
+    }
 
     function orderLink(orderId) {
         return window.location.origin + '/money/?tab=shows&order=' + encodeURIComponent(orderId);
@@ -910,7 +953,9 @@
     });
 
     listNode.addEventListener('input', function (event) {
-        if (!input.matches || !input.matches('.money-grid__input')) return;
+        const input = event.target;
+
+        if (!input || !input.matches || !input.matches('.money-grid__input')) return;
 
         const card = input.closest('.money-show');
 
@@ -945,6 +990,16 @@
 
         updateTotals(order, draft);
     });
+
+    listNode.addEventListener('focusout', function (event) {
+        const input = event.target;
+
+        if (!input || !input.matches || !input.matches('.money-grid__input')) return;
+
+        if (normalizeNumber(input.value) === '0' && String(input.value).trim() !== '0') {
+            input.value = '';
+        }
+    }, true);
 
     function toggleSpecialCells(order, draft, employeeId) {
         const card = listNode.querySelector('[data-order-id="' + order.id + '"]');
@@ -1009,19 +1064,17 @@
 
         const grand = card.querySelector('.money-grid__grand');
         const footer = card.querySelector('.money-show__sum');
+        const cost = card.querySelector('.money-show__cost');
 
-        if (grand) grand.textContent = formatMoney(grandTotal(draft));
-        if (footer) footer.innerHTML = 'Итого по шоу: <b>' + formatMoney(grandTotal(draft)) + '</b>';
-
-        const saveBtn = card.querySelector('[data-save]');
-
-        if (saveBtn) saveBtn.disabled = !isDirty(draft);
+        if (grand) grand.textContent = formatMoney(grandGrandTotal(draft, order));
+        if (footer) footer.innerHTML = 'Итого по шоу: <b>' + formatMoney(grandGrandTotal(draft, order)) + '</b>';
+        if (cost) cost.textContent = formatMoney(grandGrandTotal(draft, order));
     }
 
     listNode.addEventListener('change', function (event) {
         const input = event.target;
 
-        if (!input.matches || !input.matches('[data-everywhere]')) return;
+        if (!input || !input.matches || !input.matches('[data-everywhere]')) return;
 
         const card = input.closest('.money-show');
 
@@ -1060,7 +1113,7 @@
 
         const input = event.target;
 
-        if (!input.matches || !input.matches('.money-grid__input')) return;
+        if (!input || !input.matches || !input.matches('.money-grid__input')) return;
 
         const card = input.closest('.money-show');
 
@@ -1119,7 +1172,7 @@
     listNode.addEventListener('blur', function (event) {
         const input = event.target;
 
-        if (!input.matches || !input.matches('.money-grid__input')) return;
+        if (!input || !input.matches || !input.matches('.money-grid__input')) return;
 
         const card = input.closest('.money-show');
 

@@ -25,6 +25,7 @@
     }
 
     let currentView = 'calendar';
+    let calendarView = 'calendar';
     let currentOrders = [];
     let calendarDate = readStoredMonth() || new Date();
     let activeOrderId = null;
@@ -65,6 +66,22 @@
         } catch (error) {}
     }
 
+    function readStoredView() {
+        try {
+            const raw = localStorage.getItem(VIEW_STORAGE_KEY);
+
+            return raw === 'list' ? 'list' : 'calendar';
+        } catch (error) {
+            return 'calendar';
+        }
+    }
+
+    function storeView(value) {
+        try {
+            localStorage.setItem(VIEW_STORAGE_KEY, value);
+        } catch (error) {}
+    }
+
     const myOrdersOnlyToggle = document.getElementById('myOrdersOnly');
     const searchInput = document.getElementById('dashboardSearch');
     const clientFilterInput = document.getElementById('dashboardClientFilter');
@@ -84,6 +101,9 @@
     const calendarPrev = document.getElementById('calendarPrev');
     const calendarNext = document.getElementById('calendarNext');
     const contextMenu = document.getElementById('scheduleContextMenu');
+    const viewSwitch = document.getElementById('scheduleViewSwitch');
+    const scheduleListFeed = document.getElementById('scheduleListFeed');
+    const mobileViewQuery = window.matchMedia('(max-width: 860px)');
 
     const eventModal = document.getElementById('eventModal');
     const eventModalTitle = document.getElementById('eventModalTitle');
@@ -1698,15 +1718,233 @@
     }
 
     function render() {
+        const isList = currentView === 'list';
+
         dashboardCalendar.style.display = 'block';
-        renderCalendar();
+        dashboardCalendar.classList.toggle('dashboard-calendar--list', isList);
+
+        if (viewSwitch) {
+            const isListView = currentView === 'list';
+
+            viewSwitch.dataset.view = isListView ? 'list' : 'calendar';
+            viewSwitch.setAttribute('aria-label', isListView ? 'Показать календарём' : 'Показать списком');
+            viewSwitch.setAttribute('title', isListView ? 'Показать календарём' : 'Показать списком');
+        }
+
+        if (isList) {
+            renderScheduleList();
+        } else {
+            renderCalendar();
+        }
 
         if (dashboardFilters) dashboardFilters.style.display = 'none';
         if (calendarFilters) calendarFilters.style.display = 'none';
     }
 
+    function getOrderStartTime(order) {
+        const shows = order.services || [];
+
+        for (let index = 0; index < shows.length; index++) {
+            const item = shows[index];
+
+            if (!item || typeof item !== 'object') continue;
+
+            const value = String(item.start_time || item.time || '').trim();
+
+            if (value) return value;
+        }
+
+        return String(order.start_time_text || order.start_time || '').trim();
+    }
+
+    function listPlateStyle(order) {
+        const colors = statusColors['order:' + order.status];
+
+        if (!colors) {
+            return '--plate-bg:#14120f; --plate-border:#2b2620; --plate-accent:#3b342c; --plate-text:#f5efe7;';
+        }
+
+        return '--plate-bg:' + (colors.background || '#14120f') + ';'
+            + ' --plate-border:' + (colors.border || '#2b2620') + ';'
+            + ' --plate-accent:' + (colors.border || '#3b342c') + ';'
+            + ' --plate-text:' + (colors.text || '#f5efe7') + ';';
+    }
+
+    function listPlateHtml(order) {
+        const name = String(getCalendarOrderName(order) || '').trim() || 'Без названия';
+        const time = getOrderStartTime(order);
+        const city = String(order.city_name || '').trim();
+        const client = canManageOrders() ? String(order.client || '').trim() : '';
+        const servicesText = (order.services || [])
+            .map(function(item) { return serviceLabel(item); })
+            .filter(Boolean)
+            .join(' · ');
+
+        const metaParts = [city, client, servicesText].filter(Boolean);
+        const costHtml = (canSeeCost() && order.cost && order.cost !== '—')
+            ? '<span class="schedule-plate__cost">' + formatPrice(order.cost) + '</span>'
+            : '';
+        const statusLabel = String(order.status_display || '').trim();
+        const changed = isOrderChanged(order)
+            ? '<span class="schedule-plate__flag" title="Заказ обновлён">!</span>'
+            : '';
+        const missingTitle = getMissingTitle(order);
+
+        return '<button type="button" class="schedule-plate order-row--' + order.status + '" '
+            + 'data-order-id="' + order.id + '" '
+            + 'style="' + listPlateStyle(order) + '"'
+            + (missingTitle ? ' title="' + escapeHtml(missingTitle) + '"' : '') + '>'
+            + '<span class="schedule-plate__time">' + (time ? escapeHtml(time) : '—') + '</span>'
+            + '<span class="schedule-plate__main">'
+                + '<span class="schedule-plate__name">' + escapeHtml(name) + '</span>'
+                + (metaParts.length ? '<span class="schedule-plate__meta">' + escapeHtml(metaParts.join(' · ')) + '</span>' : '')
+            + '</span>'
+            + '<span class="schedule-plate__side">'
+                + costHtml
+                + (statusLabel ? '<span class="schedule-plate__status">' + escapeHtml(statusLabel) + '</span>' : '')
+            + '</span>'
+            + changed
+            + '</button>';
+    }
+
+    function listDayLabel(dateIso) {
+        const todayIso = getTodayIso();
+
+        if (dateIso === todayIso) return 'Сегодня';
+
+        const date = parseDate(dateIso);
+        const weekday = ['воскресенье', 'понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота'][date.getDay()];
+        const label = formatDate(dateIso);
+
+        return label ? label + ', ' + weekday : weekday;
+    }
+
+    function renderScheduleList() {
+        if (!scheduleListFeed) return;
+
+        const filtered = applyFiltersAndSort(currentOrders).filter(function(order) {
+            if (!order.has_date || !order.date) return false;
+
+            return order.date >= getTodayIso();
+        }).sort(function(a, b) {
+            return a.date === b.date ? 0 : (a.date < b.date ? -1 : 1);
+        });
+
+        if (!filtered.length && listHasMore && currentOrders.length && !loadingOrders && listAutoPages < LIST_AUTO_PAGES_MAX) {
+            listAutoPages += 1;
+            loadMoreOrders();
+            return;
+        }
+
+        if (!filtered.length) {
+            scheduleListFeed.innerHTML = '<div class="schedule-list__empty">Ближайших заказов нет</div>';
+            return;
+        }
+
+        const sorted = filtered.slice().sort(function(a, b) {
+            if (a.date !== b.date) return a.date < b.date ? -1 : 1;
+
+            const timeA = getOrderStartTime(a);
+            const timeB = getOrderStartTime(b);
+
+            if (timeA !== timeB) return timeA < timeB ? -1 : 1;
+
+            return a.id - b.id;
+        });
+
+        const groups = [];
+
+        sorted.forEach(function(order) {
+            const last = groups[groups.length - 1];
+
+            if (last && last.date === order.date) {
+                last.orders.push(order);
+                return;
+            }
+
+            groups.push({ date: order.date, orders: [order] });
+        });
+
+        const todayIso = getTodayIso();
+
+        let html = groups.map(function(group) {
+            return '<section class="schedule-day">'
+                + '<div class="schedule-day__label' + (group.date === todayIso ? ' schedule-day__label--today' : '') + '">'
+                    + escapeHtml(listDayLabel(group.date))
+                + '</div>'
+                + '<div class="schedule-day__items">' + group.orders.map(listPlateHtml).join('') + '</div>'
+                + '</section>';
+        }).join('');
+
+        if (listHasMore) {
+            html += '<div class="schedule-list__more"><button type="button" class="btn btn-outline" id="scheduleListMore">Загрузить ещё</button></div>';
+        }
+
+        scheduleListFeed.innerHTML = html;
+
+        scheduleListFeed.querySelectorAll('.schedule-plate').forEach(function(plate) {
+            plate.addEventListener('click', function() {
+                handleOrderOpen(parseInt(plate.dataset.orderId, 10));
+            });
+
+            plate.addEventListener('contextmenu', function(event) {
+                event.preventDefault();
+                handleOrderEdit(parseInt(plate.dataset.orderId, 10));
+            });
+        });
+
+        const moreBtn = scheduleListFeed.querySelector('#scheduleListMore');
+
+        if (moreBtn) {
+            moreBtn.addEventListener('click', function() {
+                loadMoreOrders();
+            });
+        }
+    }
+
+    function applyViewSwitch() {
+        if (!viewSwitch) return;
+
+        viewSwitch.addEventListener('click', function() {
+            const next = currentView === 'list' ? 'calendar' : 'list';
+
+            calendarView = next;
+            currentView = next;
+            storeView(next);
+
+            if (next === 'list') {
+                loadOrders();
+                return;
+            }
+
+            render();
+        });
+    }
+
     function applyInitialView() {
-        currentView = 'calendar';
+        calendarView = readStoredView();
+        currentView = mobileViewQuery.matches && calendarView === 'list' ? 'list' : 'calendar';
+    }
+
+    function syncViewMode() {
+        const next = mobileViewQuery.matches ? calendarView : 'calendar';
+
+        if (next === currentView) return;
+
+        currentView = next;
+
+        if (next === 'list') {
+            loadOrders();
+            return;
+        }
+
+        render();
+    }
+
+    if (mobileViewQuery.addEventListener) {
+        mobileViewQuery.addEventListener('change', syncViewMode);
+    } else if (mobileViewQuery.addListener) {
+        mobileViewQuery.addListener(syncViewMode);
     }
 
     function isOnlyMyOrders() {
@@ -1719,6 +1957,9 @@
     let listLimit = LIST_PAGE_SIZE;
     let listHasMore = false;
     let loadingOrders = false;
+    let listAutoPages = 0;
+    let renderingInsideLoad = false;
+    const LIST_AUTO_PAGES_MAX = 10;
 
     function monthDateRange(date) {
         const year = date.getFullYear();
@@ -1789,6 +2030,8 @@
         const limit = isList ? listLimit : null;
         const silent = arguments[0] === true;
 
+        if (isList) listAutoPages = 0;
+
         fetchOrdersQuery({ list: isList, limit: limit, offset: 0 })
             .then(data => {
                 if (data.error) {
@@ -1801,6 +2044,8 @@
                 currentOrders = data.orders || [];
                 statusColors = Object.assign({}, statusColors, data.colors || {});
                 listHasMore = isList ? !!data.has_more : false;
+                renderingInsideLoad = true;
+                loadingOrders = false;
                 render();
             })
             .catch(err => {
@@ -1810,6 +2055,7 @@
                 console.error(err);
             })
             .finally(function() {
+                renderingInsideLoad = false;
                 loadingOrders = false;
             });
     }
@@ -1841,10 +2087,13 @@
                 if (data.colors) statusColors = Object.assign({}, statusColors, data.colors);
 
                 listHasMore = !!data.has_more;
+                renderingInsideLoad = true;
+                loadingOrders = false;
                 render();
             })
             .catch(function() {})
             .finally(function() {
+                renderingInsideLoad = false;
                 loadingOrders = false;
             });
     }
@@ -2459,6 +2708,8 @@
     const startParams = new URLSearchParams(window.location.search);
     const openingOrderId = parseInt(startParams.get('open_order') || startParams.get('order'), 10);
     const openFormNow = startParams.get('open_form') === '1';
+
+    applyViewSwitch();
 
     applyInitialView();
     loadCalendarEvents().then(function() {
